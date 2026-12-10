@@ -44,4 +44,4 @@ The build embeds the JavaScript and HTML sources in `router-links.pts` and verif
 
 ## License
 
-[Apache License 2.0](./LICENSE)
+[MIT License](./LICENSE)
