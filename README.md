@@ -2,6 +2,8 @@
 
 Open-source Cisco Packet Tracer extension for auditing, wiring, and configuring router-to-router links from an English GUI.
 
+![Router Links window in Packet Tracer with an IPv4 audit preview for 10 routers](docs/router-links-screenshot.png)
+
 ## What it does
 
 - Audits direct links and reports interface status and IPv4 configuration.
