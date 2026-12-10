@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Router Links</title>
+<style>
+    :root { color-scheme: light; font: 14px "Segoe UI", sans-serif; color: #172a3a; background: #edf2f6; }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 22px; }
+    h1 { margin: 0 0 14px; font-size: 24px; }
+    h2 { margin: 0 0 8px; font-size: 15px; }
+    main { max-width: 860px; margin: auto; }
+    .panel { padding: 14px; border: 1px solid #d6e0e8; border-radius: 9px; background: #fff; margin-bottom: 12px; }
+    .grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+    .row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+    .spread { justify-content: space-between; }
+    .field { display: grid; gap: 5px; }
+    p { margin: 7px 0 0; }
+    .muted { color: #4a6374; }
+    input, select, button, textarea { font: inherit; }
+    input[type="text"], select, textarea { border: 1px solid #8da6b6; border-radius: 5px; background: #fff; color: inherit; padding: 7px; }
+    button { border: 1px solid #7895a7; border-radius: 5px; color: #16384e; background: #fff; padding: 6px 11px; cursor: pointer; }
+    button.primary { background: #195577; color: #fff; border-color: #195577; }
+    button:disabled { opacity: .48; cursor: default; }
+    button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid #1e6cab; outline-offset: 2px; }
+    textarea { width: 100%; min-height: 175px; resize: vertical; font: 12px Consolas, monospace; }
+    .devices { max-height: 96px; overflow: auto; display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 4px; padding-top: 6px; }
+    .devices label { overflow-wrap: anywhere; }
+    ul { padding-left: 20px; margin: 8px 0 0; }
+    li { margin: 4px 0; }
+    li button { margin-left: 8px; padding: 2px 6px; }
+    #status { min-height: 20px; margin: 0 0 8px; }
+    #status.error { color: #a12e21; }
+    #pairs { margin-top: 10px; }
+    #pairs select { min-width: 110px; max-width: 210px; }
+    [hidden] { display: none !important; }
+    @media (max-width: 530px) { .grid { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+    <h1>Router Links</h1>
+    <section class="panel" aria-labelledby="settings-heading">
+        <h2 id="settings-heading">Settings</h2>
+        <div class="grid">
+            <label class="field">Topology
+                <select id="topology">
+                    <option value="existing">Existing links</option>
+                    <option value="mesh">Full mesh</option>
+                    <option value="pairs">Selected pairs</option>
+                </select>
+            </label>
+            <label class="field">IPv4 pool
+                <input id="pool" type="text" value="10.0.0.0/24" spellcheck="false">
+            </label>
+        </div>
+        <p><label><input id="configure" type="checkbox" checked> Configure IPv4 and enable ports</label></p>
+        <div id="pairs" hidden>
+            <div class="row">
+                <select id="left" aria-label="First router"></select>
+                <span aria-hidden="true">↔</span>
+                <select id="right" aria-label="Second router"></select>
+                <button id="add" type="button">Add pair</button>
+            </div>
+            <ul id="pair-list" aria-label="Selected pairs"></ul>
+        </div>
+    </section>
+    <section class="panel" aria-labelledby="routers-heading">
+        <div class="row spread">
+            <h2 id="routers-heading">Routers</h2>
+            <button id="refresh" type="button">Refresh routers</button>
+        </div>
+        <label><input id="all" type="checkbox" checked> All routers in the topology</label>
+        <div id="devices" class="devices" hidden></div>
+        <p id="device-count" class="muted"></p>
+    </section>
+    <section class="panel" aria-labelledby="report-heading">
+        <div class="row spread">
+            <h2 id="report-heading">Report</h2>
+            <div class="row">
+                <button id="preview" type="button" class="primary" disabled>Preview</button>
+                <button id="apply" type="button" disabled>Apply plan</button>
+                <button id="copy" type="button" disabled>Copy report</button>
+            </div>
+        </div>
+        <p id="status" class="muted" role="status">Connecting to Packet Tracer…</p>
+        <textarea id="report" aria-labelledby="report-heading" readonly></textarea>
+    </section>
+</main>
+<script>
+    (function () {
+        "use strict";
+        const get = id => document.getElementById(id);
+        const topology = get("topology");
+        const configure = get("configure");
+        const pool = get("pool");
+        const all = get("all");
+        const devices = get("devices");
+        const left = get("left");
+        const right = get("right");
+        const report = get("report");
+        const preview = get("preview");
+        const apply = get("apply");
+        const copy = get("copy");
+        const refresh = get("refresh");
+        const add = get("add");
+        const status = get("status");
+        let names = [];
+        let pairs = [];
+        let loaded = false;
+        let busy = false;
+        let canApply = false;
+        let request = 0;
+        let pending = "";
+
+        function setStatus(message, error) {
+            status.textContent = message;
+            status.classList.toggle("error", Boolean(error));
+        }
+
+        function selectedNames() {
+            if (all.checked) return names.slice();
+            return Array.from(devices.querySelectorAll("input:checked"), input => input.value);
+        }
+
+        function sync() {
+            const chosen = selectedNames();
+            const usePairs = topology.value === "pairs";
+            get("pairs").hidden = !usePairs;
+            devices.hidden = all.checked;
+            get("device-count").textContent = "Routers found: " + names.length;
+            [topology, configure, all, refresh].forEach(control => { control.disabled = busy; });
+            pool.disabled = busy || !configure.checked;
+            [left, right, add].forEach(control => { control.disabled = busy || chosen.length < 2; });
+            devices.querySelectorAll("input").forEach(control => { control.disabled = busy; });
+            get("pair-list").querySelectorAll("button").forEach(control => { control.disabled = busy; });
+            preview.disabled = busy || !loaded || chosen.length < 2 || (usePairs && !pairs.length);
+            apply.disabled = busy || !canApply;
+            copy.disabled = !report.value;
+        }
+
+        function renderPairs() {
+            const chosen = selectedNames();
+            [left, right].forEach((select, index) => {
+                const old = select.value;
+                select.textContent = "";
+                chosen.forEach(name => { select.add(new Option(name, name)); });
+                if (chosen.includes(old)) select.value = old;
+                else select.selectedIndex = chosen.length > index ? index : 0;
+            });
+            pairs = pairs.filter(pair => pair.every(name => chosen.includes(name)));
+            const list = get("pair-list");
+            list.textContent = "";
+            pairs.forEach((pair, index) => {
+                const item = document.createElement("li");
+                item.textContent = pair.join(" ↔ ");
+                const button = document.createElement("button");
+                button.type = "button";
+                button.textContent = "Remove";
+                button.setAttribute("aria-label", "Remove pair " + pair.join(" — "));
+                button.onclick = () => { pairs.splice(index, 1); changed(); };
+                item.appendChild(button);
+                list.appendChild(item);
+            });
+        }
+
+        function changed() {
+            if (canApply) setStatus("Settings changed. Generate a new preview.");
+            canApply = false;
+            renderPairs();
+            sync();
+        }
+
+        function updateNames(next) {
+            const checked = new Set(selectedNames());
+            names = next;
+            devices.textContent = "";
+            names.forEach(name => {
+                const label = document.createElement("label");
+                const input = document.createElement("input");
+                input.type = "checkbox";
+                input.value = name;
+                input.checked = checked.has(name);
+                input.onchange = changed;
+                label.appendChild(input);
+                label.appendChild(document.createTextNode(" " + name));
+                devices.appendChild(label);
+            });
+            renderPairs();
+        }
+
+        function send(action) {
+            if (busy) return;
+            const settings = JSON.stringify({
+                topology: topology.value, routers: all.checked ? [] : selectedNames(),
+                pairs: topology.value === "pairs" ? pairs : [],
+                configureIPv4: configure.checked, pool: pool.value.trim()
+            });
+            busy = true;
+            canApply = false;
+            pending = action;
+            const number = ++request;
+            setStatus(action === "apply" ? "Applying plan…" : "Reading topology…");
+            sync();
+            try {
+                if (action === "devices") window.$se("routerLinksDevices", number);
+                else window.$se("routerLinksRun", number, action, settings);
+            } catch (error) {
+                window.routerLinksReceive(number, { error: String(error.message || error) });
+            }
+        }
+
+        window.routerLinksReceive = function (number, data) {
+            if (Number(number) !== request || !busy) return;
+            busy = false;
+            if (data.report !== undefined) report.value = data.report;
+            if (data.error) setStatus(data.error, true);
+            else if (pending === "devices") {
+                loaded = true;
+                updateNames(data.names);
+                setStatus(names.length < 2 ? "Add at least two routers to the topology." : "Choose a mode and select Preview.");
+            } else if (pending === "apply") {
+                const failed = /^(?:ERROR|FAILED|SKIP|MANUAL) /m.test(data.report);
+                setStatus(failed ? "Check the report for skipped items or errors." : "Plan applied. Preview again once the ports are up.", failed);
+            } else {
+                canApply = Boolean(data.canApply);
+                setStatus(!data.valid ? "See the report for details." :
+                    canApply ? "Review the plan before applying it." :
+                    "No changes to apply.", !data.valid);
+            }
+            sync();
+        };
+
+        [topology, configure, all].forEach(control => { control.onchange = changed; });
+        pool.oninput = changed;
+        add.onclick = () => {
+            const pair = [left.value, right.value].sort();
+            if (!pair[0] || pair[0] === pair[1]) { setStatus("Select two different routers.", true); return; }
+            if (pairs.some(item => item[0] === pair[0] && item[1] === pair[1])) return;
+            pairs.push(pair);
+            changed();
+        };
+        refresh.onclick = () => send("devices");
+        preview.onclick = () => send("preview");
+        apply.onclick = () => send("apply");
+        copy.onclick = () => {
+            report.focus();
+            report.select();
+            if (document.execCommand("copy")) setStatus("Report copied.");
+            else setStatus("Press Ctrl+C to copy the selected report.");
+        };
+        let attempts = 0;
+        const timer = setInterval(() => {
+            if (typeof window.$se === "function") {
+                clearInterval(timer);
+                send("devices");
+            } else if (++attempts >= 80) {
+                clearInterval(timer);
+                setStatus("Packet Tracer did not respond. Close and reopen Router Links.", true);
+            }
+        }, 100);
+        sync();
+    })();
+</script>
+</body>
+</html>
